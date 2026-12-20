@@ -90,10 +90,26 @@
       why: '',
       goals: [],     // { id, icon, title, deadline, created }
       steps: [],     // tasks: { id, text, done, created, goalId, due, doneOn }
+      plan: blankPlan(),
+    };
+  }
+  function blankPlan() {
+    return {
+      start: '2026-12-21', gymTime: '19:00', leadMin: 0,
+      notify: { meal: true, water: true, gym: true, prep: true, log: true, weekly: true, monthly: true, setup: true },
+      alerts: false, alertsAsked: false,
+      checks: {},      // 'YYYY-MM-DD' -> { itemId: true, 'itemId:i': true }
+      food: {},        // 'YYYY-MM-DD' -> { weight, protein, water, outside, note }
+      gymlog: {},      // 'YYYY-MM-DD' -> { row: ['1:55', …], activity }
+      checkpoints: {}, // id -> { w1, w8 }
+      triggers: [],    // { id, code, created, checks: {}, closed }
     };
   }
   // Older saves had "next steps" with no goal. Put those under a General goal.
   function migrate(s) {
+    const bp = blankPlan();
+    s.plan = Object.assign(bp, s.plan || {});
+    s.plan.notify = Object.assign(blankPlan().notify, s.plan.notify || {});
     s.goals = Array.isArray(s.goals) ? s.goals : [];
     s.steps = Array.isArray(s.steps) ? s.steps : [];
     const orphans = s.steps.filter(t => !t.goalId || !s.goals.some(g => g.id === t.goalId));
@@ -111,7 +127,7 @@
     } catch (e) { /* fall through */ }
     return blank();
   }
-  function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('Could not save on this device'); } }
 
   // ---------- dates ----------
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -193,13 +209,16 @@
   // =====================================================================
   //  RENDER
   // =====================================================================
-  function render() {
+  function render(keep) {
     const tabs = $('#tabs');
     if (!state.profile) { tabs.hidden = true; renderOnboarding(); return; }
     tabs.hidden = false;
-    tabs.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
-    ({ today: renderToday, progress: renderProgress, goals: renderGoals, direction: renderDirection, settings: renderSettings })[ui.tab]();
-    window.scrollTo(0, 0);
+    const tabOf = ['progress', 'direction', 'settings'].includes(ui.tab) ? 'more' : ui.tab;
+    tabs.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tabOf));
+    const sub = ['progress', 'direction', 'settings'].includes(ui.tab);
+    ({ today: renderToday, gym: renderGym, meals: renderMeals, more: renderMore, progress: renderProgress, goals: renderGoals, direction: renderDirection, settings: renderSettings })[ui.tab]();
+    if (sub) app.insertAdjacentHTML('afterbegin', '<button class="btn sm ghost" data-act="more" data-to="more" style="margin-bottom:8px">‹ More</button>');
+    if (!keep) window.scrollTo(0, 0);
   }
 
   // ---------- Onboarding ----------
@@ -352,6 +371,7 @@
       ${banner}
       <h2>Commitments</h2>
       ${habits}
+      ${planBlock(k)}
       ${tasksBlock}
       <h2 id="journal">Present &amp; next</h2>
       <div class="card">
@@ -665,6 +685,366 @@
     `;
   }
 
+  // =====================================================================
+  //  PLAN: gym routine + meal plan (data in schedule.js → window.Plan)
+  // =====================================================================
+  const P = window.Plan;
+  const CATS = { meal: '🍽', water: '💧', gym: '🏋️', prep: '🔪', log: '📝', weekly: '🛒', monthly: '📅', setup: '🧰' };
+  const CAT_NAMES = { meal: 'Meals & snacks', water: 'Water', gym: 'Gym session', prep: 'Night-before prep', log: 'Weigh-in & daily log', weekly: 'Weekly tasks (groceries, prep, review)', monthly: 'Fortnightly & monthly checks', setup: 'First-week setup' };
+  function planCfg() { const p = state.plan; return { start: p.start, gymTime: p.gymTime, notify: p.notify, leadMin: p.leadMin, today: todayKey() }; }
+  function dayChecks(k) { return state.plan.checks[k] || {}; }
+  function isChk(k, id) { return !!dayChecks(k)[id]; }
+  function setChk(k, id, on) {
+    const c = state.plan.checks[k] = state.plan.checks[k] || {};
+    if (on) c[id] = true; else delete c[id];
+  }
+  function itemDone(k, it) { return isChk(k, it.id); }
+
+  function planRow(k, it, opts = {}) {
+    const done = itemDone(k, it);
+    const open = ui.open === k + '|' + it.id;
+    const nowNext = opts.next === it.id;
+    const subs = (it.items || []).map((x, i) => {
+      const sid = it.id + ':' + i; const on = isChk(k, sid);
+      return `<label class="sub-chk"><input type="checkbox" data-pchk="${esc(sid)}" data-k="${k}" ${on ? 'checked' : ''}><span>${esc(x)}</span></label>`;
+    }).join('');
+    const subCount = (it.items || []).length;
+    const subDone = (it.items || []).filter((x, i) => isChk(k, it.id + ':' + i)).length;
+    return `
+      <div class="pl ${done ? 'done' : ''} ${nowNext ? 'next' : ''} cat-${it.cat}">
+        <div class="pl-main" data-act="pl-open" data-id="${esc(it.id)}" data-k="${k}">
+          <div class="pl-time">${it.time}</div>
+          <div class="pl-body">
+            <b>${CATS[it.cat] || ''} ${esc(it.title)}</b>
+            <small>${nowNext ? '<span class="due-today">Up next · </span>' : ''}${esc(it.detail || '')}${subCount ? ` · ${subDone}/${subCount}` : ''}</small>
+          </div>
+          <button class="pl-chk" data-act="pl-tick" data-id="${esc(it.id)}" data-k="${k}" aria-label="Mark ${esc(it.title)} done">${done ? '✓' : ''}</button>
+        </div>
+        ${open ? `<div class="pl-subs">${subs || ''}${it.gym != null ? `<button class="btn sm ghost" data-act="goto-gym" data-dow="${it.gym}">Open today’s workout ›</button>` : ''}${!subs && it.gym == null ? '<p class="muted small" style="margin:0">Nothing more to tick — tap the circle when done.</p>' : ''}</div>` : ''}
+      </div>`;
+  }
+
+  function nextUpId(k, items) {
+    if (k !== todayKey()) return null;
+    const now = nowHHMM();
+    const nx = items.find(it => !itemDone(k, it) && addMinS(it.time, it.min || 5) >= now);
+    return nx ? nx.id : null;
+  }
+  function addMinS(t, m) { return fmtMins(mins(t) + m); }
+
+  function activeTriggers() { return state.plan.triggers.filter(t => !t.closed); }
+  function triggerCard(t) {
+    const def = P.TRIGGERS.find(x => x.id === t.code);
+    return `
+      <div class="card trig">
+        <div class="row between"><b>${esc(def.id)} · ${esc(def.title)}</b><span class="muted small">Due: ${esc(def.due)}</span></div>
+        <div class="muted small" style="margin-top:2px">Because: ${esc(def.trigger)} · started ${fmtDate(t.created, false)}</div>
+        <div style="margin-top:8px">${def.items.map((x, i) => `<label class="sub-chk"><input type="checkbox" data-tchk="${t.id}" data-i="${i}" ${t.checks[i] ? 'checked' : ''}><span>${esc(x)}</span></label>`).join('')}</div>
+        <div class="row" style="margin-top:10px"><button class="btn sm" data-act="trig-close" data-id="${t.id}">Done — close it</button></div>
+      </div>`;
+  }
+
+  function planBlock(k) {
+    const items = P.itemsForDate(k, planCfg());
+    if (!items.length) return '';
+    const done = items.filter(it => itemDone(k, it)).length;
+    const nx = nextUpId(k, items);
+    const trig = activeTriggers();
+    return `
+      <h2 id="plan">${k === todayKey() ? 'Today’s plan' : 'Plan for this day'} <span class="muted small">(${done}/${items.length} done)</span></h2>
+      <div class="pl-list">${items.map(it => planRow(k, it, { next: nx })).join('')}</div>
+      ${trig.length ? `<h2>Open trigger tasks</h2>${trig.map(triggerCard).join('')}` : ''}
+      ${!state.plan.alertsAsked ? `<div class="card hint" style="margin-top:12px"><b>🔔 Want reminders for these?</b><p class="muted small">Add them to your iPhone Calendar so they pop up at the right time, even when the app is closed.</p><button class="btn sm" data-act="goto-reminders">Set up reminders</button> <button class="btn sm ghost" data-act="hide-hint">Not now</button></div>` : ''}`;
+  }
+
+  // ---------- Gym ----------
+  function gymDateFor(dow) { return addDays(P.mondayOf(todayKey()), (dow + 6) % 7); }
+  function renderGym() {
+    if (ui.gymDay == null) ui.gymDay = new Date().getDay();
+    const dow = ui.gymDay;
+    const g = P.GYM[dow];
+    const k = gymDateFor(dow);
+    const wk = P.programWeek(k, state.plan.start);
+    const early = wk >= 1 && wk <= 2;
+    const rounds = early ? 2 : 3;
+    const done = isChk(k, 'GYM');
+    const chk = (id, text) => `<label class="sub-chk"><input type="checkbox" data-pchk="${esc(id)}" data-k="${k}" ${isChk(k, id) ? 'checked' : ''}><span>${text}</span></label>`;
+    const list = (pre, arr) => arr.map((x, i) => chk(pre + i, esc(x))).join('');
+
+    const order = [1, 2, 3, 4, 5, 6, 0];
+    const chips = order.map(d => `<button class="chip ${d === dow ? 'on' : ''}" data-gday="${d}">${P.DAYS[d]}${d === new Date().getDay() ? ' •' : ''}</button>`).join('');
+
+    let body = '';
+    if (g.gym && !g.noWarm) body += `<h3 class="sec">Warm-up · 7 min</h3>${list('g:wu:', P.WARMUP)}${g.warmExtra ? chk('g:wux', esc(g.warmExtra)) : ''}`;
+    g.sections.forEach((s, si) => {
+      body += `<h3 class="sec">${esc(s.title.replace('3 rounds', rounds + ' rounds'))}</h3>`;
+      if (s.note) body += `<p class="muted small">${esc(s.note)}</p>`;
+      if (s.items) body += list(`g:s${si}:`, s.items);
+      if (s.table) body += s.table.map((r, ri) => `
+        <div class="ex">
+          <div class="ex-top"><b>${esc(r[0])}</b><span class="pill">${esc(r[1])}</span></div>
+          <div class="muted small">${esc(r[2])}</div>
+          <div class="rounds">${Array.from({ length: rounds }, (_, n) => { const id = `g:s${si}:r${ri}:${n}`; return `<label class="rbox ${isChk(k, id) ? 'on' : ''}"><input type="checkbox" data-pchk="${id}" data-k="${k}" ${isChk(k, id) ? 'checked' : ''}>R${n + 1}</label>`; }).join('')}</div>
+        </div>`).join('');
+      if (s.rowTimes) {
+        const t = (state.plan.gymlog[k] || {}).row || ['', '', ''];
+        body += `<div class="row" style="margin-top:8px">${[0, 1, 2].map(i => `<label class="field grow" style="margin-top:0"><span>500 m #${i + 1}</span><input type="text" inputmode="numeric" placeholder="1:55" data-rowt="${i}" data-k="${k}" value="${esc(t[i] || '')}"></label>`).join('')}</div>`;
+        const prev = (state.plan.gymlog[addDays(k, -7)] || {}).row;
+        if (prev && prev.some(Boolean)) body += `<p class="muted small">Last week: ${prev.map(x => esc(x || '–')).join(' · ')} — try to beat them.</p>`;
+      }
+      if (s.activity) {
+        const a = (state.plan.gymlog[k] || {}).activity || '';
+        const last = (state.plan.gymlog[addDays(k, -7)] || {}).activity;
+        body += `<label class="field"><span>What did you do? ${last ? `(last week: ${esc(last)})` : ''}</span><input type="text" data-act-log data-k="${k}" value="${esc(a)}" placeholder="e.g. Badminton 60 min"></label>`;
+      }
+    });
+    if (g.warn) body += `<p class="warn">${esc(g.warn)}</p>`;
+    if (g.gym && !g.noCool) body += `<h3 class="sec">Cool-down · 5 min</h3>${list('g:cd:', P.COOLDOWN)}${g.coolText ? `<p class="muted small">${esc(g.coolText)}</p>` : ''}`;
+    else if (g.coolText) body += `<h3 class="sec">Cool-down</h3>${chk('g:cd:0', esc(g.coolText))}`;
+    if (g.after) body += `<h3 class="sec">After</h3>${list('g:af:', g.after)}`;
+
+    const cp = state.plan.checkpoints;
+    app.innerHTML = `
+      <h1>Gym</h1>
+      <p class="muted">Week ${wk < 1 ? '0 (not started)' : wk} · ${early ? 'Weeks 1–2: 2 rounds, cardio about a third shorter' : 'Full version: 3 rounds'}</p>
+      <div class="chips" style="margin-top:10px">${chips}</div>
+      <div class="card">
+        <div class="row between">
+          <div><div class="muted small">${P.DAYS[dow]} · ${fmtDate(k, false)} · ${g.gym ? state.plan.gymTime : 'rest'}</div><h2 style="margin:2px 0 0">${esc(g.name)}</h2></div>
+          <span class="pill accent">${esc(g.dur)} · ${esc(g.effort)}</span>
+        </div>
+        <p class="muted small" style="margin-top:8px">${esc(g.intro)}</p>
+        ${body}
+        <button class="btn ${done ? 'ghost' : 'primary'}" style="margin-top:16px;width:100%" data-act="gym-done" data-k="${k}">${done ? '✓ Session done — tap to undo' : 'Mark session done'}</button>
+      </div>
+      <h2>Daily habits</h2>
+      <div class="card">${P.GYM_HABITS.map(h => `<p class="small">• ${esc(h)}</p>`).join('')}</div>
+      <h2>Choosing weights</h2>
+      <div class="card"><p class="small">${esc(P.GYM_WEIGHTS)}</p></div>
+      <h2>Checkpoints <span class="muted small">(test in week 1 and week 8)</span></h2>
+      <div class="card">
+        ${P.CHECKPOINTS.map(c => `
+          <div class="cp">
+            <div><b>${esc(c.name)}</b><div class="muted small">${esc(c.how)} (${esc(c.unit)})</div></div>
+            <input type="text" data-cp="${c.id}" data-w="w1" placeholder="Wk 1" value="${esc((cp[c.id] || {}).w1 ?? c.w1 ?? '')}">
+            <input type="text" data-cp="${c.id}" data-w="w8" placeholder="Wk 8" value="${esc((cp[c.id] || {}).w8 || '')}">
+          </div>`).join('')}
+      </div>
+      <p class="warn" style="margin-top:12px">${esc(P.GYM_SAFETY)}</p>
+    `;
+  }
+
+  // ---------- Meals ----------
+  function food(k) { return state.plan.food[k] || {}; }
+  function avgWeight(k) {
+    const w = []; for (let i = 0; i < 7; i++) { const v = parseFloat(food(addDays(k, -i)).weight); if (!isNaN(v)) w.push(v); }
+    return w.length ? (w.reduce((a, b) => a + b, 0) / w.length) : null;
+  }
+  function table(head, rows) {
+    return `<div class="scroll"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
+  function nextDateFor(test) { let k = todayKey(); for (let i = 0; i < 400; i++) { if (test(k)) return k; k = addDays(k, 1); } return null; }
+
+  function renderMeals() {
+    const v = ui.mealView || 'today';
+    const views = [['today', 'Today'], ['week', 'Week menu'], ['tasks', 'Weekly & monthly'], ['triggers', 'Triggers'], ['ref', 'Reference'], ['setup', 'Setup']];
+    const tabsHtml = views.map(([id, n]) => `<button class="chip ${v === id ? 'on' : ''}" data-mview="${id}">${n}${id === 'triggers' && activeTriggers().length ? ` (${activeTriggers().length})` : ''}</button>`).join('');
+    let html = '';
+    const t = todayKey();
+
+    if (v === 'today') {
+      const k = ui.mealDay || t;
+      const fast = parseKey(k).getDay() === 2;
+      const items = P.itemsForDate(k, planCfg()).filter(it => ['meal', 'water', 'prep', 'log'].includes(it.cat));
+      const f = food(k);
+      const avg = avgWeight(k);
+      const nx = nextUpId(k, items);
+      html = `
+        <div class="daynav">
+          <button data-act="mprev" aria-label="Previous day">‹</button>
+          <div class="center"><b>${k === t ? 'Today' : fmtDay(k)}</b><div class="muted small">${fast ? 'Fast day (Tuesday)' : 'Normal day'} · ${fmtDay(k)}</div></div>
+          <button data-act="mnext" aria-label="Next day">›</button>
+        </div>
+        <div class="stats" style="margin-top:6px">
+          <div class="card stat"><b>${fast ? '~600' : '~2,000'}</b><span>kcal</span></div>
+          <div class="card stat"><b>${fast ? '~20' : '140+'}</b><span>g protein</span></div>
+          <div class="card stat"><b>${fast ? '3' : '3.5'} L</b><span>water</span></div>
+        </div>
+        ${k < state.plan.start ? `<div class="card center" style="margin-top:12px"><b>The meal plan starts ${fmtDay(state.plan.start)}.</b><p class="muted small">Check the Setup tab for tonight’s starter order.</p></div>` : ''}
+        <h2>Meals, water & prep</h2>
+        <div class="pl-list">${items.map(it => planRow(k, it, { next: nx })).join('') || '<p class="muted small">Nothing scheduled.</p>'}</div>
+        <h2>Daily log</h2>
+        <div class="card">
+          <div class="row">
+            <label class="field grow" style="margin-top:0"><span>Weight (kg)</span><input type="text" inputmode="decimal" data-food="weight" data-k="${k}" value="${esc(f.weight || '')}" placeholder="92.0"></label>
+            <label class="field grow" style="margin-top:0"><span>Protein (g)</span><input type="text" inputmode="numeric" data-food="protein" data-k="${k}" value="${esc(f.protein || '')}" placeholder="140"></label>
+            <label class="field grow" style="margin-top:0"><span>Water (L)</span><input type="text" inputmode="decimal" data-food="water" data-k="${k}" value="${esc(f.water || '')}" placeholder="3.5"></label>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <span class="small muted">Ordered from outside?</span>
+            <button class="chip ${f.outside === 'N' ? 'on' : ''}" data-act="food-out" data-v="N" data-k="${k}">No</button>
+            <button class="chip ${f.outside === 'Y' ? 'on bad' : ''}" data-act="food-out" data-v="Y" data-k="${k}">Yes</button>
+          </div>
+          <label class="field"><span>Note: hunger, cravings, energy, gym</span><input type="text" data-food="note" data-k="${k}" value="${esc(f.note || '')}"></label>
+          <p class="muted small" style="margin-top:10px">7-day average weight: <b>${avg ? avg.toFixed(1) + ' kg' : '—'}</b> · milestones 85 kg, then 77 kg.</p>
+        </div>`;
+    }
+
+    if (v === 'week') {
+      const order = [1, 2, 3, 4, 5, 6, 0];
+      const today = new Date().getDay();
+      html = `
+        <p class="muted small">Default rotation. Swap any meal for another option in the same slot (see Reference) — and swap its night-before prep too.</p>
+        ${order.map(d => { const m = P.MENU[d]; const np = P.NIGHT_PREP[d]; return `
+          <div class="card menu ${d === today ? 'today-card' : ''}">
+            <div class="row between"><b>${P.DAYS[d]}${d === 2 ? ' · fast day' : ''}</b>${d === today ? '<span class="pill accent">Today</span>' : ''}</div>
+            <dl>
+              <dt>Breakfast</dt><dd>${esc(m.b)}</dd>
+              <dt>Lunch bowl</dt><dd>${esc(m.l)}</dd>
+              <dt>Snack 1</dt><dd>${esc(m.s)}</dd>
+              ${d !== 2 ? `<dt>Snack 2</dt><dd>${esc(P.SNACK2)}</dd>` : ''}
+              <dt>Dinner</dt><dd>${esc(m.d)}</dd>
+              <dt>Prep tonight</dt><dd>for ${esc(np.for)}: ${esc(np.items.join('; '))} (${np.min} min)</dd>
+            </dl>
+          </div>`; }).join('')}
+        <h2>Chicken schedule</h2>
+        <div class="card">${table(['Prep on', 'Raw', 'State', 'Used for'], P.CHICKEN_PLAN)}
+        <p class="muted small" style="margin-top:8px">Raw marinated chicken keeps 1–2 days; cooked keeps 3. The week uses ~550 g chicken, ~850 g paneer, ~25 eggs, 200 g tofu.</p></div>
+        <h2>Targets</h2>
+        <div class="card">${table(['', 'Normal day', 'Tuesday'], P.TARGETS)}${P.TARGET_NOTES.map(n => `<p class="muted small">• ${esc(n)}</p>`).join('')}</div>`;
+    }
+
+    if (v === 'tasks') {
+      html = `<h2 style="margin-top:6px">Weekly</h2>` + P.WEEKLY.map(w => {
+        const nd = nextDateFor(k => k >= state.plan.start && parseKey(k).getDay() === w.dow);
+        return `<div class="card"><div class="row between"><b>${w.id} · ${esc(w.title)}</b><span class="muted small">Every ${P.DAYS[w.dow]} ${w.time}</span></div>
+          <div class="muted small">${w.min} min · next ${nd ? fmtDay(nd) : '—'} · done when: ${esc(w.done)}</div>
+          <ul class="tight">${w.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+      }).join('') + `<h2>Fortnightly & monthly</h2>` + P.PERIODIC.map(p => `
+        <div class="card"><div class="row between"><b>${p.id} · ${esc(p.title)}</b></div>
+          <div class="muted small">${esc(p.when)}${p.first ? ` · first ${fmtDate(p.first)}` : ''}</div>
+          <ul class="tight">${p.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('') +
+        `<p class="muted small" style="margin-top:10px">These show up on Today’s plan on the right days, ready to tick.</p>`;
+    }
+
+    if (v === 'triggers') {
+      const act = activeTriggers();
+      html = `${act.length ? `<h2 style="margin-top:6px">Open now</h2>${act.map(triggerCard).join('')}` : ''}
+        <h2>Start one when it happens</h2>
+        ${P.TRIGGERS.map(x => `
+          <div class="card trig-def">
+            <div class="grow"><b>${x.id} · ${esc(x.title)}</b><div class="muted small">When: ${esc(x.trigger)} · due ${esc(x.due)}</div></div>
+            <button class="btn sm" data-act="trig-start" data-code="${x.id}">Start</button>
+          </div>`).join('')}`;
+    }
+
+    if (v === 'ref') {
+      const R = P.REF;
+      html = `
+        <h2 style="margin-top:6px">Craving swaps</h2><div class="card">${table(['Craving', 'Swap', 'kcal'], R.cravings)}</div>
+        <h2>Breakfast options</h2><div class="card">${table(['Option', 'kcal', 'Protein', 'Night prep'], R.breakfast)}</div>
+        <h2>Lunch bowl proteins</h2><div class="card">${table(['Protein', 'Portion', 'kcal', 'Protein'], R.lunch)}<p class="muted small" style="margin-top:8px"><b>Dressings:</b> ${esc(R.dressings)}</p></div>
+        <h2>Dinner options</h2><div class="card">${table(['Option', 'kcal', 'Protein'], R.dinner)}</div>
+        <h2>Eating out</h2><div class="card">${table(['Cuisine', 'Pick', 'Skip'], R.restaurants)}</div>
+        <h2>Weekly groceries</h2><div class="card">${table(['Item', 'Per week'], R.grocery)}
+          <p class="muted small" style="margin-top:8px"><b>Monthly:</b> ${esc(R.monthly)}</p>
+          <p class="small warn"><b>Never order:</b> ${esc(R.never)}</p></div>`;
+    }
+
+    if (v === 'setup') {
+      html = `<p class="muted small" style="margin-top:6px">One-time tasks for the first week. They also appear on Today’s plan on their date.</p>` + P.SETUP.map(s => {
+        const done = isChk(s.date, s.id);
+        return `<div class="card ${done ? 'done-card' : ''}">
+          <div class="row between"><b>${s.id} · ${esc(s.title)}</b><button class="pl-chk ${done ? 'on' : ''}" data-act="pl-tick" data-id="${s.id}" data-k="${s.date}" aria-label="Done">${done ? '✓' : ''}</button></div>
+          <div class="muted small">${fmtDay(s.date)} ${s.time} · ${s.min} min · done when: ${esc(s.done)}</div>
+          ${s.items.length ? `<div style="margin-top:6px">${s.items.map((x, i) => `<label class="sub-chk"><input type="checkbox" data-pchk="${s.id}:${i}" data-k="${s.date}" ${isChk(s.date, s.id + ':' + i) ? 'checked' : ''}><span>${esc(x)}</span></label>`).join('')}</div>` : ''}
+        </div>`;
+      }).join('');
+    }
+
+    app.innerHTML = `<h1>Meals</h1><div class="chips" style="margin-top:8px">${tabsHtml}</div>${html}`;
+  }
+
+  // ---------- More ----------
+  function renderMore() {
+    app.innerHTML = `
+      <h1>More</h1>
+      <div class="more">
+        <button class="card more-item" data-act="more" data-to="progress"><span>▥</span><div><b>Progress</b><small>Streak, weekly bars, sleep trend, 66-day map</small></div><span>›</span></button>
+        <button class="card more-item" data-act="more" data-to="direction"><span>➚</span><div><b>Direction</b><small>North star, why, daily log</small></div><span>›</span></button>
+        <button class="card more-item" data-act="more" data-to="settings"><span>⚙︎</span><div><b>Settings & reminders</b><small>Commitments, gym time, notifications, backup</small></div><span>›</span></button>
+      </div>`;
+  }
+
+  // ---------- Reminders ----------
+  function remindersCard() {
+    const p = state.plan;
+    const perm = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
+    const standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    return `
+      <h2 id="reminders">Plan & reminders</h2>
+      <div class="card">
+        <div class="row">
+          <label class="field grow" style="margin-top:0"><span>Plan start (Monday)</span><input type="date" data-plan="start" value="${p.start}"></label>
+          <label class="field grow" style="margin-top:0"><span>Gym time</span><input type="time" data-plan="gymTime" value="${p.gymTime}"></label>
+        </div>
+        <p class="muted small" style="margin-top:8px">Remind me about:</p>
+        <div class="toggles">${Object.keys(CAT_NAMES).map(c => `<label class="sub-chk"><input type="checkbox" data-notify="${c}" ${p.notify[c] ? 'checked' : ''}><span>${CATS[c]} ${CAT_NAMES[c]}</span></label>`).join('')}</div>
+        <label class="field"><span>Remind me</span>
+          <select data-plan="leadMin">${[0, 5, 10, 15].map(m => `<option value="${m}" ${+p.leadMin === m ? 'selected' : ''}>${m ? m + ' min before' : 'At the time'}</option>`).join('')}</select></label>
+
+        <h3 class="sec">1 · iPhone Calendar (works even when the app is closed)</h3>
+        <p class="muted small">Adds every meal, water, gym, prep and weekly task as a repeating event with an alert. Open this in <b>Safari</b>, tap the button, then <b>Add All</b>.</p>
+        <div class="row" style="flex-wrap:wrap">
+          <button class="btn sm" data-act="ics">📅 Add reminders to Calendar</button>
+          <a class="btn sm ghost" href="reminders.ics" target="_blank" rel="noopener">Default file (all reminders)</a>
+        </div>
+        <p class="muted small">Changed the gym time or switched something off? Delete the old Reclock events and add them again.</p>
+
+        <h3 class="sec">2 · Alerts from the app</h3>
+        <p class="muted small">Pops up while Reclock is open or was just in use. ${standalone ? '' : 'On iPhone this needs the home-screen app (iOS 16.4+).'} Status: <b>${p.alerts && perm === 'granted' ? 'on' : perm === 'denied' ? 'blocked (allow it in your phone or browser settings)' : perm === 'unsupported' ? 'not available in this browser' : 'off'}</b></p>
+        <div class="row">
+          ${p.alerts && perm === 'granted' ? '<button class="btn sm ghost" data-act="alerts-off">Turn off</button><button class="btn sm ghost" data-act="alerts-test">Send a test</button>' : `<button class="btn sm" data-act="alerts-on" ${perm === 'unsupported' ? 'disabled' : ''}>🔔 Turn on alerts</button>`}
+        </div>
+      </div>`;
+  }
+
+  function downloadICS() {
+    const ics = P.buildICS(planCfg());
+    const blob = new Blob([ics], { type: 'text/calendar' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'reclock-reminders.ics';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    state.plan.alertsAsked = true; save();
+    toast('Calendar file ready — tap Add All');
+  }
+
+  // In-app alerts: check every 30 s while the app is running.
+  let lastAlertCheck = Date.now();
+  function alertTick() {
+    const now = Date.now();
+    const from = lastAlertCheck; lastAlertCheck = now;
+    const p = state && state.plan;
+    if (!p || !p.alerts || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (now - from > 15 * 60 * 1000) return; // came back after a long gap: don't flood
+    const k = todayKey();
+    P.itemsForDate(k, planCfg()).forEach(it => {
+      if (!p.notify[it.cat] || itemDone(k, it)) return;
+      const [h, m] = it.time.split(':').map(Number);
+      const at = new Date(); at.setHours(h, m - (+p.leadMin || 0), 0, 0);
+      if (at.getTime() > from && at.getTime() <= now) notify(it.title, it.detail || '', k + it.id);
+    });
+  }
+  function notify(title, body, tag) {
+    const opts = { body, tag, icon: 'icon-180.png', badge: 'icon-180.png' };
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready.then(r => r.showNotification(title, opts)).catch(() => { try { new Notification(title, opts); } catch (e) { /* ignore */ } });
+    } else { try { new Notification(title, opts); } catch (e) { /* ignore */ } }
+  }
+  setInterval(alertTick, 30000);
+
   // ---------- Settings ----------
   function renderSettings() {
     const p = state.profile;
@@ -699,6 +1079,7 @@
         ${rows}
         <button class="btn sm ghost" data-act="add-c" style="margin-top:12px">＋ Add commitment</button>
       </div>
+      ${remindersCard()}
       <h2>Backup</h2>
       <div class="card stack">
         <p class="muted small">Data lives only in this browser. Export now and then so you never lose it.</p>
@@ -724,12 +1105,18 @@
     ui.tab = b.dataset.tab;
     if (ui.tab === 'today') ui.day = todayKey();
     if (ui.tab === 'goals') { ui.goal = null; ui.editGoal = null; }
+    if (ui.tab === 'gym') ui.gymDay = new Date().getDay();
+    if (ui.tab === 'meals') ui.mealDay = null;
     render();
   });
 
   app.addEventListener('click', e => {
     const chart = e.target.closest('[data-chart]');
     if (chart) { ui.chart = chart.dataset.chart; render(); return; }
+    const gd = e.target.closest('[data-gday]');
+    if (gd) { ui.gymDay = +gd.dataset.gday; render(true); return; }
+    const mv = e.target.closest('[data-mview]');
+    if (mv) { ui.mealView = mv.dataset.mview; render(true); return; }
     const go = e.target.closest('[data-goto]');
     if (go && state.profile && go.dataset.goto <= lastTrackedKey()) { ui.tab = 'today'; ui.day = go.dataset.goto; render(); return; }
 
@@ -850,6 +1237,45 @@
           state.profile.start = todayKey(); save(); ui.tab = 'today'; ui.day = todayKey(); render(); toast('New round started');
         }
         break;
+      case 'pl-open': { const key = el.dataset.k + '|' + el.dataset.id; ui.open = ui.open === key ? null : key; render(true); break; }
+      case 'pl-tick': {
+        const kk = el.dataset.k; const on = !isChk(kk, el.dataset.id);
+        setChk(kk, el.dataset.id, on); save(); render(true); if (on) toast('Done ✓');
+        break;
+      }
+      case 'goto-gym': ui.tab = 'gym'; ui.gymDay = +el.dataset.dow; render(); break;
+      case 'goto-reminders': ui.tab = 'settings'; render(); setTimeout(() => { const r = document.getElementById('reminders'); if (r) r.scrollIntoView(); }, 0); break;
+      case 'hide-hint': state.plan.alertsAsked = true; save(); render(true); break;
+      case 'gym-done': { const kk = el.dataset.k; const on = !isChk(kk, 'GYM'); setChk(kk, 'GYM', on); save(); render(true); if (on) toast('Session done 💪'); break; }
+      case 'mprev': ui.mealDay = addDays(ui.mealDay || todayKey(), -1); render(true); break;
+      case 'mnext': ui.mealDay = addDays(ui.mealDay || todayKey(), 1); render(true); break;
+      case 'food-out': {
+        const f = state.plan.food[el.dataset.k] = state.plan.food[el.dataset.k] || {};
+        f.outside = f.outside === el.dataset.v ? '' : el.dataset.v; save(); render(true);
+        if (f.outside === 'Y') toast('Logged. Next meal as planned — no skipping, no extra cardio.');
+        break;
+      }
+      case 'trig-start': {
+        const code = el.dataset.code;
+        if (activeTriggers().some(t => t.code === code)) { toast('Already open'); break; }
+        state.plan.triggers.unshift({ id: uid(), code, created: todayKey(), checks: {}, closed: false });
+        save(); render(true); toast(code + ' started — it’s on Today too');
+        break;
+      }
+      case 'trig-close': { const t = state.plan.triggers.find(x => x.id === el.dataset.id); if (t) { t.closed = todayKey(); save(); render(true); toast('Closed ✓'); } break; }
+      case 'more': ui.tab = el.dataset.to; render(); break;
+      case 'ics': downloadICS(); break;
+      case 'alerts-on': {
+        if (typeof Notification === 'undefined') { toast('Alerts aren’t available here'); break; }
+        Notification.requestPermission().then(r => {
+          state.plan.alerts = r === 'granted'; state.plan.alertsAsked = true; save(); render(true);
+          toast(r === 'granted' ? 'Alerts on 🔔' : 'Alerts were not allowed');
+          if (r === 'granted') notify('Reclock alerts are on', 'You’ll get a nudge at each scheduled time while the app is running.', 'test');
+        });
+        break;
+      }
+      case 'alerts-off': state.plan.alerts = false; save(); render(true); break;
+      case 'alerts-test': notify('Test from Reclock', 'This is what a reminder looks like.', 'test'); break;
       case 'wipe':
         if (confirm('Erase ALL data on this device? This cannot be undone. Export a backup first if unsure.')) {
           localStorage.removeItem(KEY); state = blank(); ui = { tab: 'today', day: todayKey(), chart: 'all', onbStep: 0, goal: null, suggest: null, editGoal: null }; render();
@@ -860,6 +1286,19 @@
 
   app.addEventListener('change', e => {
     const t = e.target;
+    if (t.dataset.pchk) { setChk(t.dataset.k, t.dataset.pchk, t.checked); save(); render(true); return; }
+    if (t.dataset.tchk) {
+      const tr = state.plan.triggers.find(x => x.id === t.dataset.tchk);
+      if (tr) { tr.checks[t.dataset.i] = t.checked; save(); }
+      return;
+    }
+    if (t.dataset.notify) { state.plan.notify[t.dataset.notify] = t.checked; save(); return; }
+    if (t.dataset.plan) {
+      const f = t.dataset.plan;
+      if (f === 'leadMin') state.plan.leadMin = +t.value;
+      else if (t.value) state.plan[f] = t.value;
+      save(); render(true); return;
+    }
     if (t.dataset.time) {
       const l = ensureLog(ui.day);
       if (t.value) l.times[t.dataset.time] = t.value; else delete l.times[t.dataset.time];
@@ -916,6 +1355,22 @@
 
   app.addEventListener('input', e => {
     const t = e.target;
+    if (t.dataset.food) {
+      const f = state.plan.food[t.dataset.k] = state.plan.food[t.dataset.k] || {};
+      f[t.dataset.food] = t.value; saveSoon(); return;
+    }
+    if (t.dataset.rowt) {
+      const g = state.plan.gymlog[t.dataset.k] = state.plan.gymlog[t.dataset.k] || {};
+      g.row = g.row || ['', '', '']; g.row[+t.dataset.rowt] = t.value; saveSoon(); return;
+    }
+    if ('actLog' in t.dataset) {
+      const g = state.plan.gymlog[t.dataset.k] = state.plan.gymlog[t.dataset.k] || {};
+      g.activity = t.value; saveSoon(); return;
+    }
+    if (t.dataset.cp) {
+      const c = state.plan.checkpoints[t.dataset.cp] = state.plan.checkpoints[t.dataset.cp] || {};
+      c[t.dataset.w] = t.value; saveSoon(); return;
+    }
     if (t.dataset.j) {
       const l = ensureLog(ui.day);
       l[t.dataset.j] = t.value;

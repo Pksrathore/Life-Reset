@@ -29,6 +29,7 @@ No build step, no dependencies. Plain HTML/CSS/JS.
   📵 No social / phone < 1h · 💧 No junk + 2.5 L water · 🧭 "Present + next" daily note
 - Sleep/wake are logged as times; they count as kept within **15 min** of target. A bedtime after midnight counts as late.
 - **Tabs:** Today (check-ins, ring, tasks due today, past-day editing) · Goals (goals → tasks with due dates, 💡 task suggestions) · Progress (streak, % kept, weekly bars, bed/wake trend line, 66-day map) · Direction (north star, why, next-steps list, daily log) · Settings (edit commitments, export/import backup, new round, erase).
+- **Added 20 Dec 2026:** Gym + Meals tabs, Today's plan timeline, trigger tasks, calendar reminders (`reminders.ics`) and in-app alerts; schedule data in `schedule.js`. Tabs are now Today · Gym · Meals · Goals · More (Progress, Direction, Settings). Cache `reclock-v3`.
 - **Added 7 Dec 2026:** Goals tab. Service worker cache bumped to `reclock-v2`.
 - **Data:** stored only in the browser's `localStorage` under key `reclock.v1`. Nothing is sent anywhere.
 

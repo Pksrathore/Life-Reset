@@ -26,6 +26,13 @@ No accounts and no server. All data lives in the phone's browser storage.
 - The daily "Next" note on Today can be added as a task to any goal.
 - Old "next steps" from earlier versions move into a **General** goal automatically.
 
+## Gym & meal plan (added 20 Dec 2026)
+- **Today → Today's plan:** every meal, water target, gym session, night-before prep and weekly task for the day, in time order, with the next one highlighted. Tap a row for its checklist; tap the circle when done.
+- **Gym tab:** the 7-day routine with warm-up, circuits (R1/R2/R3 boxes per exercise; 2 rounds in weeks 1–2), cool-down, Wednesday 500 m row times, Saturday activity log, daily habits and the week 1 / week 8 checkpoints.
+- **Meals tab:** today's meals + a daily log (weight, protein, water, ordered outside, note, 7-day average), the week menu with night-before prep, weekly/monthly tasks, trigger tasks (X1–X8: start one when it happens), reference tables and the first-week setup.
+- **Reminders (More → Settings → Plan & reminders):** choose the gym time and what to be reminded about, then **Add reminders to Calendar** (an .ics with alerts that works on iPhone even when the app is closed). `reminders.ics` in this folder is the default version. In-app alerts also fire while the app is open.
+- The schedule lives in `schedule.js`. Change times or menus there.
+
 ## Run it on your Mac
 ```bash
 python3 -m http.server 8766 --directory "$HOME/Documents/Life Reset"
